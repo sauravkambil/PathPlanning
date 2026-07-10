@@ -3,6 +3,7 @@ import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 
 import sys
+from pathlib import Path
 
 def parse_mapfile(filename):
     with open(filename, 'r') as file:
@@ -44,13 +45,21 @@ def parse_robot_trajectory_file(filename):
 # SPEEDUP = 5000000000
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        print("Usage: python visualizer.py <map filename>")
+    if len(sys.argv) not in (2, 3):
+        print("Usage: python visualizer.py <map filename> [robot trajectory filename]")
         sys.exit(1)
     
-    x_size, y_size, collision_threshold, robotX, robotY, target_trajectory, costmap = parse_mapfile(sys.argv[1])
+    map_path = Path(sys.argv[1])
+    x_size, y_size, collision_threshold, robotX, robotY, target_trajectory, costmap = parse_mapfile(map_path)
 
-    robot_trajectory = parse_robot_trajectory_file('../output/robot_trajectory.txt')
+    if len(sys.argv) == 3:
+        robot_trajectory_path = Path(sys.argv[2])
+    else:
+        project_dir = Path(__file__).resolve().parents[1]
+        robot_trajectory_path = project_dir / "output" / f"robot_trajectory_{map_path.stem}.txt"
+
+    print(f"Reading robot trajectory from: {robot_trajectory_path}")
+    robot_trajectory = parse_robot_trajectory_file(robot_trajectory_path)
 
     fig, ax = plt.subplots()
     

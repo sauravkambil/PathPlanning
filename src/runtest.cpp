@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 
 #include "../include/Planner.hpp"
 
@@ -21,17 +22,13 @@
 #define OUTPUT_DIR "output"
 #endif
 
-int main(int argc, char *argv[])
+namespace fs = std::filesystem;
+
+int runMap(const std::string& mapName)
 {
     // READ PROBLEM
-    if (argc != 2)
-    {
-        std::cout << "runtest takes exactly one command line argument: the map file" << std::endl;
-        return -1;
-    }
-
     std::string mapDirPath = MAPS_DIR;
-    std::string mapFilePath = mapDirPath + "/" + argv[1];
+    std::string mapFilePath = mapDirPath + "/" + mapName;
     std::cout << "Reading problem definition from: " << mapFilePath << std::endl;
 
     std::ifstream myfile;
@@ -96,7 +93,7 @@ int main(int argc, char *argv[])
     }
 
     int target_steps = traj.size();
-    int* target_traj = new int[2*target_steps];
+    std::vector<int> target_traj(2*target_steps);
     for (size_t i = 0; i < target_steps; ++i)
     {
         target_traj[i] = traj[i][0];
@@ -106,7 +103,7 @@ int main(int argc, char *argv[])
     std::cout << "target_steps: " << target_steps << std::endl;
 
     // read map
-    int* map = new int[x_size*y_size];
+    std::vector<int> map(x_size*y_size);
     for (size_t i=0; i<x_size; i++)
     {
         std::getline(myfile, line);
@@ -126,7 +123,7 @@ int main(int argc, char *argv[])
 
     // CONTROL LOOP
     int curr_time = 0;
-    int* action_ptr = new int[2];
+    int action_ptr[2];
     int targetposeX, targetposeY;
     int newrobotposeX, newrobotposeY;
 
@@ -136,16 +133,18 @@ int main(int argc, char *argv[])
     int lookAhead = 1;
 
     std::string outputDir = OUTPUT_DIR;
-    std::string outputFilePath = outputDir + "/robot_trajectory.txt";
+    fs::create_directories(outputDir);
+    std::string mapStem = fs::path(mapName).stem().string();
+    std::string outputFilePath = outputDir + "/robot_trajectory_" + mapStem + ".txt";
     std::ofstream output_file(outputFilePath);
     std::cout << "Writing robot trajectory to: " << outputFilePath << std::endl;
     if (!output_file.is_open()) {
-        std::cerr << "Failed to open the file: " << "../output/robot_trajectory.txt" << std::endl;
+        std::cerr << "Failed to open the file: " << outputFilePath << std::endl;
         return 1;
     }
 
     output_file << curr_time << "," << robotposeX << "," << robotposeY << std::endl;
-    Planner PlannerInstance = Planner(map, collision_thresh, x_size, y_size, target_traj, target_steps);
+    Planner PlannerInstance = Planner(map.data(), collision_thresh, x_size, y_size, target_traj.data(), target_steps);
 
     while (true)
     {
@@ -222,8 +221,45 @@ int main(int argc, char *argv[])
     std::cout << "moves made = " << numofmoves << std::endl;
     std::cout << "path cost = " << pathcost << std::endl;
 
-    delete[] target_traj;
-    delete[] map;
-
     return 0;
+}
+
+int main(int argc, char *argv[])
+{
+    std::vector<std::string> mapNames;
+
+    if (argc == 1)
+    {
+        for (const auto& entry : fs::directory_iterator(MAPS_DIR))
+        {
+            if (entry.is_regular_file() && entry.path().extension() == ".txt")
+            {
+                mapNames.push_back(entry.path().filename().string());
+            }
+        }
+        std::sort(mapNames.begin(), mapNames.end());
+    }
+    else if (argc == 2)
+    {
+        mapNames.push_back(argv[1]);
+    }
+    else
+    {
+        std::cout << "Usage: run_test [map file]" << std::endl;
+        std::cout << "No argument runs all maps in " << MAPS_DIR << std::endl;
+        return -1;
+    }
+
+    int result = 0;
+    for (const std::string& mapName : mapNames)
+    {
+        std::cout << "\n================ " << mapName << " ================" << std::endl;
+        int mapResult = runMap(mapName);
+        if (mapResult != 0)
+        {
+            result = mapResult;
+        }
+    }
+
+    return result;
 }

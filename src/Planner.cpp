@@ -4,10 +4,13 @@
  *
  *=================================================================*/
 #include "../include/Planner.hpp"
+#include <cstdint>
 #include <math.h>
 #include <stdexcept>
 #include <cmath>
+#include <chrono>
 #include <iostream>
+#include <ranges>
 
 #define GETMAPINDEX(X, Y, XSIZE, YSIZE) ((Y-1)*XSIZE + (X-1))
 
@@ -30,6 +33,12 @@
 #define PLANNER_LOG(MSG) do { std::clog << "[planner] " << MSG << '\n'; } while(false)
 #else
 #define PLANNER_LOG(MSG) do {} while(false)
+#endif
+
+#ifdef PLANNER_ENABLE_PROFILING
+#define PLANNER_PROFILE(MSG) do { std::clog << "[planner profile] " << MSG << '\n'; } while(false)
+#else
+#define PLANNER_PROFILE(MSG) do {} while(false)
 #endif
 
 Planner::Planner(int* map, int collision_thresh, int x_size, int y_size, int* target_traj, int target_steps):m_map(map),
@@ -148,6 +157,7 @@ void Planner::exploreOpenNode(const Coord& goalPose){
         }
 
         Node& neighborNode = createNode(neighborPos, goalPose);
+        // float candidateG = currentNode.g + 1  + m_map[GETMAPINDEX(neighborPos.x, neighborPos.y, m_mapXSize, m_mapYSize)];
         float candidateG = currentNode.g + 1;
         if (neighborNode.g > candidateG){
             PLANNER_DEBUG_LOG("  improve neighbor pos=(" << neighborPos.x << "," << neighborPos.y << ")"
@@ -204,7 +214,13 @@ void Planner::ComputeAction(
     int* action_ptr,
     int lookAhead)
 {
+    using Clock = std::chrono::steady_clock;
+    const auto totalStart = Clock::now();
+
+    const auto resetStart = Clock::now();
     resetSearch();
+    const auto resetEnd = Clock::now();
+
     Coord goalPose = computeGoalCoordinate(curr_time, lookAhead);
     PLANNER_LOG("ComputeAction start robot=(" << robotposeX << "," << robotposeY << ")"
                 << " target=(" << targetposeX << "," << targetposeY << ")"
@@ -217,18 +233,37 @@ void Planner::ComputeAction(
 
     m_openNodes.push(start);
     PLANNER_LOG("push start open_size=" << m_openNodes.size());
+
+    std::size_t expandedNodes = 0;
+    const auto searchStart = Clock::now();
     while(m_openNodes.top() != goal){
         exploreOpenNode(goalPose);
+        ++expandedNodes;
     }
+    const auto searchEnd = Clock::now();
     PLANNER_LOG("goal reached top=(" << m_openNodes.top().position.x << "," << m_openNodes.top().position.y << ")"
                 << " open_size=" << m_openNodes.size());
 
+    const auto backtrackStart = Clock::now();
     Coord nextPosition = returnBestNextStep(start, goal);
+    const auto backtrackEnd = Clock::now();
     robotposeX = nextPosition.x;
     robotposeY = nextPosition.y;
     action_ptr[0] = robotposeX;
     action_ptr[1] = robotposeY;
     PLANNER_LOG("selected action=(" << action_ptr[0] << "," << action_ptr[1] << ")");
+
+    const auto totalEnd = Clock::now();
+    const auto resetUs = std::chrono::duration_cast<std::chrono::microseconds>(resetEnd - resetStart).count();
+    const auto searchUs = std::chrono::duration_cast<std::chrono::microseconds>(searchEnd - searchStart).count();
+    const auto backtrackUs = std::chrono::duration_cast<std::chrono::microseconds>(backtrackEnd - backtrackStart).count();
+    const auto totalUs = std::chrono::duration_cast<std::chrono::microseconds>(totalEnd - totalStart).count();
+    PLANNER_PROFILE("time=" << curr_time
+                    << " reset_us=" << resetUs
+                    << " search_us=" << searchUs
+                    << " backtrack_us=" << backtrackUs
+                    << " total_us=" << totalUs
+                    << " expanded=" << expandedNodes);
     
     return;
 }

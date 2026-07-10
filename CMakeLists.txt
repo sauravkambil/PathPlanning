@@ -7,6 +7,7 @@ set(CMAKE_VERBOSE_MAKEFILE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(PLANNER_ENABLE_DEBUG_LOGGING "Enable detailed planner debug logging" OFF)
 option(PLANNER_ENABLE_LOGGING "Enable info logging" ON)
+option(PLANNER_ENABLE_PROFILING "Enable planner timing summaries" ON)
 
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
@@ -31,4 +32,8 @@ endif()
 
 if(PLANNER_ENABLE_LOGGING)
     target_compile_definitions(run_test PRIVATE PLANNER_ENABLE_LOGGING)
+endif()
+
+if(PLANNER_ENABLE_PROFILING)
+    target_compile_definitions(run_test PRIVATE PLANNER_ENABLE_PROFILING)
 endif()
