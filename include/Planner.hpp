@@ -36,6 +36,12 @@ private:
         }
     };
 
+    struct PathResult{
+       std::vector<Coord> cachedPath{};
+        int pathTime{};
+        int cachedPathStartTime{};
+    };
+
     int* m_map;
     int m_collisionThreshold;
     int m_mapXSize;
@@ -68,8 +74,12 @@ private:
     bool mapBoundsCheck(const Coord& position);
     bool nodeCostCheck(const Coord& position);
     Node& getNodeFromCoord(const Coord& position);
-    Coord returnBestNextStep(const Node& start, const Node& goal);
+    PathResult returnBestPath(const Node& start, const Node& goal, int curr_time);
     Coord computeGoalCoordinate(int curr_time, int lookAhead);
     void resetSearch();
+    int getLeastTimeToTarget(const Coord& start, const Coord& goal);
+
+    bool m_targetCaught{false};
+    PathResult m_bestPath;
 };
 #endif // PLANNER_HPP

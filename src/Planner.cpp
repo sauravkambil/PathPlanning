@@ -11,6 +11,7 @@
 #include <chrono>
 #include <iostream>
 #include <ranges>
+#include <algorithm>
 
 #define GETMAPINDEX(X, Y, XSIZE, YSIZE) ((Y-1)*XSIZE + (X-1))
 
@@ -40,6 +41,8 @@
 #else
 #define PLANNER_PROFILE(MSG) do {} while(false)
 #endif
+
+using Clock = std::chrono::steady_clock;
 
 Planner::Planner(int* map, int collision_thresh, int x_size, int y_size, int* target_traj, int target_steps):m_map(map),
     m_collisionThreshold(collision_thresh),
@@ -178,8 +181,11 @@ void Planner::exploreOpenNode(const Coord& goalPose){
     }
 }
 
-Planner::Coord Planner::returnBestNextStep(const Node& start, const Node& goal){
+Planner::PathResult Planner::returnBestPath(const Node& start, const Node& goal, int curr_time){
+    Planner::PathResult bestPath{};
     Node currentNode = createNode(goal.position, goal);
+    bestPath.cachedPath.push_back(currentNode.position);
+    bestPath.cachedPathStartTime = curr_time;
     PLANNER_LOG("backtrack from goal=(" << goal.position.x << "," << goal.position.y << ")"
                 << " first_parent=(" << goal.parent.x << "," << goal.parent.y << ")");
     while(currentNode.parent != start.position){
@@ -187,9 +193,13 @@ Planner::Coord Planner::returnBestNextStep(const Node& start, const Node& goal){
         PLANNER_DEBUG_LOG("  backtrack node=(" << currentNode.position.x << "," << currentNode.position.y << ")"
                     << " parent=(" << currentNode.parent.x << "," << currentNode.parent.y << ")");
         currentNode = createNode(currentNode.parent, goal);
+        bestPath.cachedPath.push_back(currentNode.position);
     }
     PLANNER_LOG("next step=(" << currentNode.position.x << "," << currentNode.position.y << ")");
-    return currentNode.position;
+    // reverse path so that cached path = [start, ..., goal]
+    std::reverse(bestPath.cachedPath.begin(), bestPath.cachedPath.end());
+    bestPath.pathTime = static_cast<int>(bestPath.cachedPath.size());
+    return bestPath;
 
 }
 
@@ -205,6 +215,12 @@ Planner::Coord Planner::computeGoalCoordinate(int curr_time, int lookAhead){
     return goalCoordinate;
 }
 
+int Planner::getLeastTimeToTarget(const Coord& start, const Coord& goal){
+    int dx = std::abs(goal.x - start.x);
+    int dy = std::abs(goal.y - start.y);
+    return std::max(dx, dy); //chebyshev distance
+}
+
 void Planner::ComputeAction(
     int robotposeX,
     int robotposeY,
@@ -214,56 +230,148 @@ void Planner::ComputeAction(
     int* action_ptr,
     int lookAhead)
 {
-    using Clock = std::chrono::steady_clock;
     const auto totalStart = Clock::now();
+    if(m_targetCaught){
+        int pathIndex = curr_time - m_bestPath.cachedPathStartTime;
+        if(pathIndex >= 0 && pathIndex < static_cast<int>(m_bestPath.cachedPath.size())){
+            action_ptr[0] = m_bestPath.cachedPath.at(pathIndex).x;
+            action_ptr[1] = m_bestPath.cachedPath.at(pathIndex).y;
+            PLANNER_LOG("selected action=(" << action_ptr[0] << "," << action_ptr[1] << ")"
+                            << " robot=(" << robotposeX << "," << robotposeY << ")"
+                            << " target=(" << targetposeX << "," << targetposeY << ")"
+                            << " cachedPathStartTime= " << m_bestPath.cachedPathStartTime
+                            << " current time= " << curr_time
+                            << " pathIndex= " << pathIndex
+                            << " cachedPathSize= " << m_bestPath.cachedPath.size());
+            return;
+        }
 
+        PLANNER_LOG("cached path exhausted robot=(" << robotposeX << "," << robotposeY << ")"
+                    << " target=(" << targetposeX << "," << targetposeY << ")"
+                    << " cachedPathStartTime= " << m_bestPath.cachedPathStartTime
+                    << " current time= " << curr_time
+                    << " pathIndex= " << pathIndex
+                    << " cachedPathSize= " << m_bestPath.cachedPath.size()
+                    << "; invariant violation");
+        throw std::logic_error("Cached path index is out of range.");
+    }
     const auto resetStart = Clock::now();
     resetSearch();
     const auto resetEnd = Clock::now();
 
-    Coord goalPose = computeGoalCoordinate(curr_time, lookAhead);
-    PLANNER_LOG("ComputeAction start robot=(" << robotposeX << "," << robotposeY << ")"
+    long long totalSearchUs = 0;
+    long long totalBacktrackUs = 0;
+    std::size_t totalExpandedNodes = 0;
+    int candidatesChecked = 0;
+    bool selectedAction = false;
+    int leastTimeToTarget = getLeastTimeToTarget(Coord{robotposeX, robotposeY}, Coord{targetposeX, targetposeY});
+    int minimumTimeToTarget = (leastTimeToTarget + 1) / 2;
+    int coarseFutureTimeStep = 10;
+    int futureTimeStep = coarseFutureTimeStep;
+    int firstFutureTime = curr_time + minimumTimeToTarget;
+    int future_time = firstFutureTime;
+    bool refining = false;
+    PLANNER_LOG("minimum time estimate robot=(" << robotposeX << "," << robotposeY << ")"
                 << " target=(" << targetposeX << "," << targetposeY << ")"
-                << " goal=(" << goalPose.x << "," << goalPose.y << ")"
-                << " curr_time=" << curr_time);
-    Node& goal = createNode(goalPose, goalPose);
-    Node& start = createNode(Coord{robotposeX, robotposeY}, goal);
-    start.g = 0;
-    PLANNER_LOG("start node g set to 0 pos=(" << start.position.x << "," << start.position.y << ")");
+                << " chebyshev_distance=" << leastTimeToTarget
+                << " min_meeting_time=" << minimumTimeToTarget);
+    while(future_time < m_targetSteps){
 
-    m_openNodes.push(start);
-    PLANNER_LOG("push start open_size=" << m_openNodes.size());
+        Coord goalPose = computeGoalCoordinate(future_time, 0);
+        
+        PLANNER_LOG("ComputeAction start robot=(" << robotposeX << "," << robotposeY << ")"
+                    << " target=(" << targetposeX << "," << targetposeY << ")"
+                    << " goal=(" << goalPose.x << "," << goalPose.y << ")"
+                    << " curr_time=" << curr_time);
 
-    std::size_t expandedNodes = 0;
-    const auto searchStart = Clock::now();
-    while(m_openNodes.top() != goal){
-        exploreOpenNode(goalPose);
-        ++expandedNodes;
+        Node& goal = createNode(goalPose, goalPose);
+        Node& start = createNode(Coord{robotposeX, robotposeY}, goal);
+        start.g = 0;
+        PLANNER_LOG("start node g set to 0 pos=(" << start.position.x << "," << start.position.y << ")");
+
+        m_openNodes.push(start);
+        PLANNER_LOG("push start open_size=" << m_openNodes.size());
+
+        std::size_t expandedNodes = 0;
+        const auto searchStart = Clock::now();
+        while(!m_openNodes.empty() && m_openNodes.top() != goal){
+            exploreOpenNode(goalPose);
+            ++expandedNodes;
+        }
+        const auto searchEnd = Clock::now();
+        totalSearchUs += std::chrono::duration_cast<std::chrono::microseconds>(searchEnd - searchStart).count();
+        totalExpandedNodes += expandedNodes;
+        ++candidatesChecked;
+
+        if(m_openNodes.empty()){
+            PLANNER_LOG("goal unreachable for future_time=" << future_time
+                        << " expanded=" << expandedNodes);
+            resetSearch();
+            future_time += futureTimeStep;
+            continue;
+        }
+
+        PLANNER_LOG("goal reached top=(" << m_openNodes.top().position.x << "," << m_openNodes.top().position.y << ")"
+                    << " open_size=" << m_openNodes.size());
+
+        const auto backtrackStart = Clock::now();
+        PathResult bestPath = returnBestPath(start, goal, curr_time);
+        const auto backtrackEnd = Clock::now();
+        totalBacktrackUs += std::chrono::duration_cast<std::chrono::microseconds>(backtrackEnd - backtrackStart).count();
+
+        PLANNER_LOG("candidate future_time=" << future_time
+                    << " available_time=" << future_time - curr_time
+                    << " path_time=" << bestPath.pathTime);
+        if(bestPath.pathTime <= future_time - curr_time){
+            if(!refining){
+                int coarseHitTime = future_time;
+                future_time = std::max(firstFutureTime, coarseHitTime - (coarseFutureTimeStep - 1));
+                futureTimeStep = 1;
+                refining = true;
+                PLANNER_LOG("coarse feasible time=" << coarseHitTime
+                            << "; refining from future_time=" << future_time);
+                resetSearch();
+                continue;
+            }
+
+            int availableTime = future_time - curr_time;
+            while(static_cast<int>(bestPath.cachedPath.size()) < availableTime){
+                bestPath.cachedPath.push_back(goalPose);
+            }
+            bestPath.pathTime = static_cast<int>(bestPath.cachedPath.size());
+            robotposeX = bestPath.cachedPath[0].x; // index 0 has the start + 1 position
+            robotposeY = bestPath.cachedPath[0].y; // index 0 has the start + 1 position
+            action_ptr[0] = robotposeX;
+            action_ptr[1] = robotposeY;
+            selectedAction = true;
+            PLANNER_LOG("selected action=(" << action_ptr[0] << "," << action_ptr[1] << ")"
+                        << " intercept_time=" << future_time);
+            m_bestPath = bestPath;
+            m_targetCaught = true;
+            break;
+        }
+
+        resetSearch();
+        future_time += futureTimeStep;
     }
-    const auto searchEnd = Clock::now();
-    PLANNER_LOG("goal reached top=(" << m_openNodes.top().position.x << "," << m_openNodes.top().position.y << ")"
-                << " open_size=" << m_openNodes.size());
 
-    const auto backtrackStart = Clock::now();
-    Coord nextPosition = returnBestNextStep(start, goal);
-    const auto backtrackEnd = Clock::now();
-    robotposeX = nextPosition.x;
-    robotposeY = nextPosition.y;
-    action_ptr[0] = robotposeX;
-    action_ptr[1] = robotposeY;
-    PLANNER_LOG("selected action=(" << action_ptr[0] << "," << action_ptr[1] << ")");
+    if(!selectedAction){
+        action_ptr[0] = robotposeX;
+        action_ptr[1] = robotposeY;
+        PLANNER_LOG("no feasible intercept found; selected action=(" << action_ptr[0] << "," << action_ptr[1] << ")");
+        throw std::logic_error("No path found.");
+    }
 
     const auto totalEnd = Clock::now();
     const auto resetUs = std::chrono::duration_cast<std::chrono::microseconds>(resetEnd - resetStart).count();
-    const auto searchUs = std::chrono::duration_cast<std::chrono::microseconds>(searchEnd - searchStart).count();
-    const auto backtrackUs = std::chrono::duration_cast<std::chrono::microseconds>(backtrackEnd - backtrackStart).count();
     const auto totalUs = std::chrono::duration_cast<std::chrono::microseconds>(totalEnd - totalStart).count();
     PLANNER_PROFILE("time=" << curr_time
                     << " reset_us=" << resetUs
-                    << " search_us=" << searchUs
-                    << " backtrack_us=" << backtrackUs
+                    << " search_us=" << totalSearchUs
+                    << " backtrack_us=" << totalBacktrackUs
                     << " total_us=" << totalUs
-                    << " expanded=" << expandedNodes);
+                    << " expanded=" << totalExpandedNodes
+                    << " candidates=" << candidatesChecked);
     
     return;
 }
