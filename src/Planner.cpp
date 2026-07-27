@@ -52,8 +52,8 @@ Planner::Planner(int* map, int collision_thresh, int x_size, int y_size, int* ta
         if(map == nullptr || target_traj == nullptr){
             throw std::invalid_argument("map cannot be a null argument");
         }
-        deltaX = {-1, -1, -1,  0,  0,  1, 1, 1};
-        deltaY = {-1,  0,  1, -1,  1, -1, 0, 1};
+        deltaX = {-1, -1, -1,  0,  0,  1, 1, 1, 0};
+        deltaY = {-1,  0,  1, -1,  1, -1, 0, 1, 0};
         m_nodesVector.resize(m_mapXSize*m_mapYSize);
         m_bestCostForState.assign(m_targetSteps*m_mapXSize*m_mapYSize, std::numeric_limits<int>::max());
         PLANNER_LOG("initialized map=" << m_mapXSize << "x" << m_mapYSize
@@ -205,6 +205,62 @@ Planner::Coord Planner::computeGoalCoordinate(int curr_time, int lookAhead){
                 << " target_index=" << mapIndex
                 << " goal=(" << goalCoordinate.x << "," << goalCoordinate.y << ")");
     return goalCoordinate;
+}
+
+int Planner::getLeastTimeToTarget(const Coord& start, const Coord& goal){
+    int dx = std::abs(goal.x - start.x);
+    int dy = std::abs(goal.y - start.y);
+    return std::max(dx, dy); //chebyshev distance
+}
+
+int Planner::heuristicHelper(const Coord& candidate, const int candidateTime){
+    for(int availableTime = candidateTime; availableTime<=m_targetSteps; availableTime++){
+        
+    }
+}
+
+Planner::Coord Planner::computeFallbackAction(const Coord& currentNode, const int currentTime){
+    Coord bestAction = currentNode;
+    int bestHeuristic = std::numeric_limits<int>::max();
+    int bestCellCost = std::numeric_limits<int>::max();
+    int candidateTime = currentTime + 1;
+    for(size_t index = 0; index < deltaX.size(); index++){
+
+        Coord neighborPos{currentNode.x + deltaX[index],
+                           currentNode.y + deltaY[index]};
+
+        if (!mapBoundsCheck(neighborPos)){
+            PLANNER_DEBUG_LOG("  skip neighbor pos=(" << neighborPos.x << "," << neighborPos.y << ") reason=out_of_bounds");
+            continue;
+        }
+        if (!nodeCostCheck(neighborPos)){
+            PLANNER_DEBUG_LOG("  skip neighbor pos=(" << neighborPos.x << "," << neighborPos.y << ") reason=collision"
+                        << " map_cost=" << m_map[GETMAPINDEX(neighborPos.x, neighborPos.y, m_mapXSize, m_mapYSize)]);
+            continue;
+        }
+
+        int heuristic = getLeastTimeToTarget(ne, const Coord &goal);
+
+        // Node& neighborNode = createNode(neighborPos, goalPose);
+        // // float candidateG = currentNode.g + 1  + m_map[GETMAPINDEX(neighborPos.x, neighborPos.y, m_mapXSize, m_mapYSize)];
+        // float candidateG = currentNode.g + 1;
+        // if (neighborNode.g > candidateG){
+        //     PLANNER_DEBUG_LOG("  improve neighbor pos=(" << neighborPos.x << "," << neighborPos.y << ")"
+        //                 << " old_g=" << neighborNode.g
+        //                 << " new_g=" << candidateG
+        //                 << " parent=(" << currentNode.position.x << "," << currentNode.position.y << ")");
+        //     neighborNode.parent = currentNode.position;
+        //     neighborNode.g = candidateG;
+        //     m_openNodes.push(neighborNode);
+        //     PLANNER_DEBUG_LOG("  push neighbor pos=(" << neighborPos.x << "," << neighborPos.y << ")"
+        //                 << " f=" << neighborNode.cost()
+        //                 << " open_size=" << m_openNodes.size());
+        // } else {
+        //     PLANNER_DEBUG_LOG("  keep neighbor pos=(" << neighborPos.x << "," << neighborPos.y << ")"
+        //                 << " current_g=" << neighborNode.g
+        //                 << " candidate_g=" << candidateG);
+        // }
+    }
 }
 
 void Planner::ComputeAction(

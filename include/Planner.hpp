@@ -97,5 +97,7 @@ private:
     Coord returnBestNextStep(const Node& start, const Node& goal);
     Coord computeGoalCoordinate(int curr_time, int lookAhead);
     void resetSearch();
+    int getLeastTimeToTarget(const Coord& start, const Coord& goal);
+
 };
 #endif // PLANNER_HPP
