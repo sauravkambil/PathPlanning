@@ -5,6 +5,7 @@
  *=================================================================*/
 #include "../include/Planner.hpp"
 #include <cstdint>
+#include <limits>
 #include <math.h>
 #include <stdexcept>
 #include <cmath>
@@ -54,6 +55,7 @@ Planner::Planner(int* map, int collision_thresh, int x_size, int y_size, int* ta
         deltaX = {-1, -1, -1,  0,  0,  1, 1, 1};
         deltaY = {-1,  0,  1, -1,  1, -1, 0, 1};
         m_nodesVector.resize(m_mapXSize*m_mapYSize);
+        m_bestCostForState.assign(m_targetSteps*m_mapXSize*m_mapYSize, std::numeric_limits<int>::max());
         PLANNER_LOG("initialized map=" << m_mapXSize << "x" << m_mapYSize
                     << " nodes=" << m_nodesVector.size()
                     << " collision_threshold=" << m_collisionThreshold

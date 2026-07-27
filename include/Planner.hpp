@@ -36,6 +36,32 @@ private:
         }
     };
 
+    struct State {
+        Coord position;
+        int time{};
+        int pathCost{};
+        int parentIndex{-1};
+    };
+    std::vector<State> m_states;
+
+    struct OpenEntry {
+        int stateIndex{};
+        int time{};
+        int pathCost{};
+    };
+
+    struct LowerPriorityState {
+        bool operator()(const OpenEntry& a, const OpenEntry& b) const {
+            if (a.time == b.time) {
+                return a.pathCost > b.pathCost;
+            }
+            return a.time > b.time;
+        }
+    };
+
+    std::priority_queue<OpenEntry, std::vector<OpenEntry>, LowerPriorityState> m_openStates;
+    std::vector<int> m_bestCostForState;
+    
     int* m_map;
     int m_collisionThreshold;
     int m_mapXSize;
