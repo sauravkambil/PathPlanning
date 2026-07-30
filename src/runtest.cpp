@@ -24,7 +24,7 @@
 
 namespace fs = std::filesystem;
 
-int runMap(const std::string& mapName)
+int runMap(const std::string& mapName, bool captureExploration)
 {
     // READ PROBLEM
     std::string mapDirPath = MAPS_DIR;
@@ -145,6 +145,7 @@ int runMap(const std::string& mapName)
 
     output_file << curr_time << "," << robotposeX << "," << robotposeY << std::endl;
     Planner PlannerInstance = Planner(map.data(), collision_thresh, x_size, y_size, target_traj.data(), target_steps);
+    PlannerInstance.setExplorationCaptureEnabled(captureExploration);
 
     while (true)
     {
@@ -184,6 +185,15 @@ int runMap(const std::string& mapName)
         auto end = std::chrono::high_resolution_clock::now();
         auto duration = std::chrono::duration_cast<std::chrono::seconds>(end - start).count();
         std::cout << "move duration was: " << duration << std::endl;
+
+        if (captureExploration && curr_time == 0)
+        {
+            std::string explorationFilePath = outputDir + "/explored_states_" + mapStem + "_t0.csv";
+            PlannerInstance.writeExplorationCapture(explorationFilePath);
+            std::cout << "Exploration capture complete. Stopping after the first planner step." << std::endl;
+            output_file.close();
+            return 0;
+        }
 
         int movetime = std::max(1, (int)std::ceil(duration));
 
@@ -227,8 +237,22 @@ int runMap(const std::string& mapName)
 int main(int argc, char *argv[])
 {
     std::vector<std::string> mapNames;
+    bool captureExploration = false;
 
-    if (argc == 1)
+    for (int index = 1; index < argc; ++index)
+    {
+        std::string argument = argv[index];
+        if (argument == "--capture-exploration")
+        {
+            captureExploration = true;
+        }
+        else
+        {
+            mapNames.push_back(argument);
+        }
+    }
+
+    if (mapNames.empty())
     {
         for (const auto& entry : fs::directory_iterator(MAPS_DIR))
         {
@@ -239,13 +263,9 @@ int main(int argc, char *argv[])
         }
         std::sort(mapNames.begin(), mapNames.end());
     }
-    else if (argc == 2)
+    else if (mapNames.size() > 1)
     {
-        mapNames.push_back(argv[1]);
-    }
-    else
-    {
-        std::cout << "Usage: run_test [map file]" << std::endl;
+        std::cout << "Usage: run_test [map file] [--capture-exploration]" << std::endl;
         std::cout << "No argument runs all maps in " << MAPS_DIR << std::endl;
         return -1;
     }
@@ -254,7 +274,7 @@ int main(int argc, char *argv[])
     for (const std::string& mapName : mapNames)
     {
         std::cout << "\n================ " << mapName << " ================" << std::endl;
-        int mapResult = runMap(mapName);
+        int mapResult = runMap(mapName, captureExploration);
         if (mapResult != 0)
         {
             result = mapResult;

@@ -4,6 +4,9 @@
 #include <vector>
 #include <queue>
 #include <limits>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
 class Planner{
 public:
     Planner(int* map, int collision_thresh, int x_size, int y_size, int* target_traj, int target_steps);
@@ -14,6 +17,8 @@ public:
                         int curr_time,
                         int* action_ptr,
                         int lookAhead = 0);
+    void setExplorationCaptureEnabled(bool enabled);
+    void writeExplorationCapture(const std::string& outputPath) const;
 private:
     struct Coord{
         int x{};
@@ -42,25 +47,46 @@ private:
         int pathCost{};
         int parentIndex{-1};
     };
-    std::vector<State> m_states;
+    std::vector<State> m_allStates;
+    int m_bestGoalStateIndex{};
+
+    struct ExplorationRecord {
+        int stateIndex{};
+        int x{};
+        int y{};
+        int time{};
+        int pathCost{};
+        int estimatedCatchTime{};
+        int parentIndex{-1};
+    };
+
+    bool m_explorationCaptureEnabled{false};
+    bool m_captureCurrentSearch{false};
+    std::vector<ExplorationRecord> m_explorationRecords;
 
     struct OpenEntry {
         int stateIndex{};
-        int time{};
+        int estimatedCatchTime{};
         int pathCost{};
+        int stateTime{};
     };
+
+    std::uint64_t m_mapCellCount;
 
     struct LowerPriorityState {
         bool operator()(const OpenEntry& a, const OpenEntry& b) const {
-            if (a.time == b.time) {
-                return a.pathCost > b.pathCost;
-            }
-            return a.time > b.time;
+            if (a.estimatedCatchTime != b.estimatedCatchTime)
+                return a.estimatedCatchTime > b.estimatedCatchTime;
+
+            if (a.stateTime != b.stateTime)
+                return a.stateTime < b.stateTime;  // Prefer larger time
+
+            return a.pathCost > b.pathCost;
         }
     };
 
     std::priority_queue<OpenEntry, std::vector<OpenEntry>, LowerPriorityState> m_openStates;
-    std::vector<int> m_bestCostForState;
+    std::unordered_map<std::uint64_t, int> m_bestCostForState;
     
     int* m_map;
     int m_collisionThreshold;
@@ -84,7 +110,7 @@ private:
 
     std::vector<Node> m_nodesVector{};
 
-    void exploreOpenNode(const Coord& goalPose);
+    void exploreOpenStates();
 
     //helpers
     float distanceTo(const Node& a, const Node&b);
@@ -94,10 +120,13 @@ private:
     bool mapBoundsCheck(const Coord& position);
     bool nodeCostCheck(const Coord& position);
     Node& getNodeFromCoord(const Coord& position);
-    Coord returnBestNextStep(const Node& start, const Node& goal);
+    Coord returnBestNextStep();
     Coord computeGoalCoordinate(int curr_time, int lookAhead);
     void resetSearch();
     int getLeastTimeToTarget(const Coord& start, const Coord& goal);
+    int heuristicHelper(const Coord& candidate, const int candidateTime);
+    Coord computeFallbackAction(const Coord& currentNode, const int currentTime);
+    std::uint64_t getMapIndexFromState(State state);
 
 };
 #endif // PLANNER_HPP
