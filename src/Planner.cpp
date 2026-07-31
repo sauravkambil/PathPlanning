@@ -4,6 +4,7 @@
  *
  *=================================================================*/
 #include "../include/Planner.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <math.h>
@@ -73,10 +74,11 @@ void Planner::writeExplorationCapture(const std::string& outputPath) const{
         throw std::runtime_error("Could not open exploration capture file: " + outputPath);
     }
 
-    output << "expansion_order,state_index,x,y,time,path_cost,estimated_catch_time,parent_index\n";
+    output << "expansion_order,search_phase,state_index,x,y,time,path_cost,estimated_catch_time,parent_index\n";
     for(std::size_t order = 0; order < m_explorationRecords.size(); ++order){
         const ExplorationRecord& record = m_explorationRecords[order];
         output << order << ','
+               << record.searchPhase << ','
                << record.stateIndex << ','
                << record.x << ','
                << record.y << ','
@@ -151,7 +153,17 @@ Planner::Node& Planner::createNode(const Coord& position, const Coord& goal){
     return newNode;
 }
 
-bool Planner::mapBoundsCheck(const Coord& position){
+Planner::Node& Planner::createArrivalNode(const Coord& position){
+    Node& node = m_nodesVector.at(GETMAPINDEX(position.x, position.y, m_mapXSize, m_mapYSize));
+    if(!node.isInitialized){
+        node.position = position;
+        node.h = 0;
+        node.isInitialized = true;
+    }
+    return node;
+}
+
+bool Planner::mapBoundsCheck(const Coord& position) const{
     return (position.x >= 1) && (position.x <= m_mapXSize) && (position.y >= 1) && (position.y <= m_mapYSize);
 }
 
@@ -183,6 +195,7 @@ void Planner::exploreOpenStates(){
 
     if(m_captureCurrentSearch){
         m_explorationRecords.push_back(ExplorationRecord{
+            1,
             entry.stateIndex,
             currentState.position.x,
             currentState.position.y,
@@ -193,28 +206,28 @@ void Planner::exploreOpenStates(){
         });
     }
 
+    if(entry.estimatedCatchTime > m_interceptTimeBound){
+        m_openStates = {};
+        return;
+    }
+
     if(currentState.time < m_targetSteps){
         Coord targetPosition{m_targetTraj[currentState.time], m_targetTraj[currentState.time + m_targetSteps]};
 
         if(currentState.position == targetPosition){
-            if(m_bestGoalStateIndex == -1){
-                m_bestGoalStateIndex = entry.stateIndex;
-            } else if (currentState.time < m_allStates[m_bestGoalStateIndex].time) {
-                m_bestGoalStateIndex = entry.stateIndex;
-            } else if (currentState.time == m_allStates[m_bestGoalStateIndex].time && currentState.pathCost < m_allStates[m_bestGoalStateIndex].pathCost) {
+            if(currentState.time < m_interceptTimeBound ||
+               (currentState.time == m_interceptTimeBound && currentState.pathCost < m_incumbentPathCost)){
+                m_interceptTimeBound = currentState.time;
+                m_incumbentPathCost = currentState.pathCost;
                 m_bestGoalStateIndex = entry.stateIndex;
             }
+            return;
         }
-    }
-
-    if(m_bestGoalStateIndex != -1 && !m_openStates.empty() && m_openStates.top().estimatedCatchTime > m_allStates[m_bestGoalStateIndex].time){
-        m_openStates = {}; // Stop the search
-        return;
     }
 
     int nextTime = currentState.time + 1;
 
-    if(nextTime >= m_targetSteps){
+    if(nextTime >= m_targetSteps || nextTime > m_interceptTimeBound){
         return;
     }
     
@@ -236,6 +249,9 @@ void Planner::exploreOpenStates(){
 
         int transitionCost = m_map[GETMAPINDEX(neighborPos.x, neighborPos.y, m_mapXSize, m_mapYSize)];
         int nextPathCost = currentState.pathCost + transitionCost;
+        if(nextPathCost >= m_incumbentPathCost){
+            continue;
+        }
 
         State neighborState{
             Coord{neighborPos.x, neighborPos.y},
@@ -252,7 +268,7 @@ void Planner::exploreOpenStates(){
 
         int neighborHeuristic = heuristicHelper(neighborState.position, nextTime) ;
 
-        if(neighborHeuristic == std::numeric_limits<int>::max()){
+        if(neighborHeuristic == std::numeric_limits<int>::max() || nextTime + neighborHeuristic > m_interceptTimeBound){
             continue; // neighbor never catches target
         }
         m_allStates.push_back(neighborState); // append candidate state to all states
@@ -357,6 +373,106 @@ std::uint64_t Planner::getMapIndexFromState(State state){
                                                     m_mapYSize));
 }
 
+std::size_t Planner::computeEarliestArrival(const Coord& start, int currTime){
+    std::queue<Coord> openCells;
+    Node& startNode = createArrivalNode(start);
+    startNode.g = 0;
+    startNode.parent = start;
+    openCells.push(start);
+    std::size_t expandedNodes = 0;
+    while(!openCells.empty()){
+        Coord currentPosition = openCells.front();
+        openCells.pop();
+        Node& currentNode = getNodeFromCoord(currentPosition);
+        if(currentNode.visited){
+            continue;
+        }
+        currentNode.visited = true;
+        ++expandedNodes;
+
+        if(m_captureCurrentSearch){
+            int currentIndex = GETMAPINDEX(currentPosition.x, currentPosition.y, m_mapXSize, m_mapYSize);
+            int parentIndex = currentPosition == start ? -1 : GETMAPINDEX(currentNode.parent.x, currentNode.parent.y, m_mapXSize, m_mapYSize);
+            int arrivalTime = currTime + static_cast<int>(currentNode.g);
+            m_explorationRecords.push_back(ExplorationRecord{0, currentIndex, currentPosition.x, currentPosition.y,
+                                                               arrivalTime, 0, arrivalTime, parentIndex});
+        }
+
+        for(int direction = 0; direction < NUMOFDIRS; ++direction){
+            Coord neighborPosition{currentPosition.x + deltaX[direction],
+                                   currentPosition.y + deltaY[direction]};
+            if(!mapBoundsCheck(neighborPosition) || !nodeCostCheck(neighborPosition)){
+                continue;
+            }
+            Node& neighborNode = createArrivalNode(neighborPosition);
+            float candidateArrival = currentNode.g + 1;
+            if(candidateArrival < neighborNode.g){
+                neighborNode.g = candidateArrival;
+                neighborNode.parent = currentPosition;
+                openCells.push(neighborPosition);
+            }
+        }
+    }
+
+    return expandedNodes;
+}
+
+bool Planner::findEarliestIntercept(int currTime, Coord& interceptPosition, int& interceptTime) const{
+    for(int targetTime = currTime; targetTime < m_targetSteps; ++targetTime){
+        Coord targetPosition{m_targetTraj[targetTime],
+                             m_targetTraj[targetTime + m_targetSteps]};
+        if(!mapBoundsCheck(targetPosition)){
+            continue;
+        }
+        const Node& targetNode = m_nodesVector.at(GETMAPINDEX(targetPosition.x, targetPosition.y, m_mapXSize, m_mapYSize));
+        int availableTime = targetTime - currTime;
+        if(targetNode.isInitialized && targetNode.g <= availableTime){
+            interceptPosition = targetPosition;
+            interceptTime = targetTime;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+Planner::PathResult Planner::returnEarliestInterceptPath(const Coord& start, const Coord& goal, int currTime, int interceptTime){
+    PathResult result{};
+    result.cachedPathStartTime = currTime;
+    result.interceptTime = interceptTime;
+    Coord currentPosition = goal;
+    while(currentPosition != start){
+        result.cachedPath.push_back(currentPosition);
+        currentPosition = getNodeFromCoord(currentPosition).parent;
+    }
+    std::reverse(result.cachedPath.begin(), result.cachedPath.end());
+    int availableTime = interceptTime - currTime;
+    while(static_cast<int>(result.cachedPath.size()) < availableTime){
+        result.cachedPath.push_back(goal);
+    }
+    result.pathTime = static_cast<int>(result.cachedPath.size());
+    for(const Coord& position : result.cachedPath){
+        result.pathCost += m_map[GETMAPINDEX(position.x, position.y, m_mapXSize, m_mapYSize)];
+    }
+    return result;
+}
+
+Planner::PathResult Planner::returnBestSpaceTimePath(int currTime){
+    PathResult result{};
+    result.cachedPathStartTime = currTime;
+    result.interceptTime = m_allStates[m_bestGoalStateIndex].time;
+    result.pathCost = m_allStates[m_bestGoalStateIndex].pathCost;
+    int stateIndex = m_bestGoalStateIndex;
+    while(stateIndex != 0){
+        const State& state = m_allStates[stateIndex];
+        result.cachedPath.push_back(state.position);
+        stateIndex = state.parentIndex;
+    }
+    std::reverse(result.cachedPath.begin(), result.cachedPath.end());
+    result.pathTime = static_cast<int>(result.cachedPath.size());
+    return result;
+}
+
 void Planner::ComputeAction(
     int robotposeX,
     int robotposeY,
@@ -368,72 +484,90 @@ void Planner::ComputeAction(
 {
     using Clock = std::chrono::steady_clock;
     const auto totalStart = Clock::now();
+    const auto planningDuration = std::chrono::milliseconds{800};
 
-    // Max planning duration of 800ms
-    const auto planningDuration = std::chrono::milliseconds{80000};
-
-    // Compute a fallback action if planner exceeds 1s.
-    Coord fallbackPosition = computeFallbackAction(Coord{robotposeX, robotposeY}, curr_time);
-
-    
-    const auto resetStart = Clock::now();
-    resetSearch();
-    const auto resetEnd = Clock::now();
-
-    State startState{
-        Coord{robotposeX, robotposeY},
-        curr_time,
-        0,
-        -1
-    };
+    if(m_hasCachedPath){
+        int pathIndex = curr_time - m_bestPath.cachedPathStartTime;
+        if(pathIndex >= 0 && pathIndex < static_cast<int>(m_bestPath.cachedPath.size())){
+            action_ptr[0] = m_bestPath.cachedPath[pathIndex].x;
+            action_ptr[1] = m_bestPath.cachedPath[pathIndex].y;
+            return;
+        }
+        m_hasCachedPath = false;
+    }
 
     m_captureCurrentSearch = m_explorationCaptureEnabled && curr_time == 0;
     if(m_captureCurrentSearch){
         m_explorationRecords.clear();
     }
 
-    m_allStates.clear();
-    m_openStates = {};
-    m_bestCostForState.clear();
+    const auto resetStart = Clock::now();
+    resetSearch();
+    const auto resetEnd = Clock::now();
 
-    m_allStates.push_back(startState);
-    int startIndex = static_cast<int>(m_allStates.size()) - 1;
+    Coord startPosition{robotposeX, robotposeY};
+    Coord fallbackPosition = computeFallbackAction(startPosition, curr_time);
+    const auto bfsStart = Clock::now();
+    std::size_t bfsExpandedNodes = computeEarliestArrival(startPosition, curr_time);
+    Coord interceptPosition{};
+    int interceptTime = -1;
+    bool foundIntercept = findEarliestIntercept(curr_time, interceptPosition, interceptTime);
+    const auto bfsEnd = Clock::now();
 
-    std::uint64_t startCellIndex = getMapIndexFromState(startState);
-    
-    std::uint64_t startKey = startState.time * m_mapCellCount + startCellIndex;
+    Coord nextPosition = fallbackPosition;
+    long long backtrackUs = 0;
+    std::size_t spaceTimeExpandedNodes = 0;
+    bool spaceTimeComplete = false;
+    auto spaceTimeStart = bfsEnd;
+    auto spaceTimeEnd = bfsEnd;
+    if(foundIntercept){
+        auto backtrackStart = Clock::now();
+        m_bestPath = returnEarliestInterceptPath(startPosition, interceptPosition, curr_time, interceptTime);
+        backtrackUs += std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - backtrackStart).count();
 
-    m_bestCostForState[startKey] = startState.pathCost;
+        m_interceptTimeBound = interceptTime;
+        m_incumbentPathCost = m_bestPath.pathCost;
+        m_bestGoalStateIndex = -1;
+        m_allStates.clear();
+        m_openStates = {};
+        m_bestCostForState.clear();
 
-    int startHeuristic = heuristicHelper(startState.position, startState.time);
+        State startState{startPosition, curr_time, 0, -1};
+        m_allStates.push_back(startState);
+        std::uint64_t startKey = static_cast<std::uint64_t>(startState.time) * m_mapCellCount + getMapIndexFromState(startState);
+        m_bestCostForState[startKey] = 0;
+        int startHeuristic = heuristicHelper(startState.position, startState.time);
+        if(startHeuristic != std::numeric_limits<int>::max() && startState.time + startHeuristic <= m_interceptTimeBound){
+            m_openStates.push(OpenEntry{0, startState.time + startHeuristic, 0, startState.time});
+        }
 
-    if(startHeuristic != std::numeric_limits<int>::max()){
-        m_openStates.push(OpenEntry{
-            startIndex,
-            startState.time + startHeuristic,
-            startState.pathCost,
-            startState.time
-        });
+        spaceTimeStart = Clock::now();
+        while(!m_openStates.empty() && Clock::now() - totalStart < planningDuration){
+            exploreOpenStates();
+            ++spaceTimeExpandedNodes;
+        }
+        spaceTimeEnd = Clock::now();
+        spaceTimeComplete = m_openStates.empty();
+
+        if(m_bestGoalStateIndex != -1){
+            backtrackStart = Clock::now();
+            PathResult optimizedPath = returnBestSpaceTimePath(curr_time);
+            backtrackUs += std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - backtrackStart).count();
+            if(optimizedPath.interceptTime < m_bestPath.interceptTime ||
+               (optimizedPath.interceptTime == m_bestPath.interceptTime && optimizedPath.pathCost < m_bestPath.pathCost)){
+                m_bestPath = optimizedPath;
+            }
+        }
+
+        m_hasCachedPath = !m_bestPath.cachedPath.empty();
+        nextPosition = m_hasCachedPath ? m_bestPath.cachedPath.front() : startPosition;
+        PLANNER_LOG("earliest intercept time=" << interceptTime
+                    << " position=(" << interceptPosition.x << "," << interceptPosition.y << ")"
+                    << " path_steps=" << m_bestPath.pathTime
+                    << " path_cost=" << m_bestPath.pathCost
+                    << " space_time_complete=" << spaceTimeComplete);
     }
 
-    m_bestGoalStateIndex = -1;
-
-    const auto searchStart = Clock::now();
-    std::size_t expandedNodes = 0;
-    while(!m_openStates.empty() && ((Clock::now() - totalStart) < planningDuration)){
-        exploreOpenStates();
-        ++expandedNodes;
-    }
-    const auto searchEnd = Clock::now();
-
-    const auto backtrackStart = Clock::now();
-    Coord nextPosition;
-    if(m_bestGoalStateIndex != -1){
-        nextPosition = returnBestNextStep();
-    } else {
-        nextPosition = fallbackPosition;
-    }
-    const auto backtrackEnd = Clock::now();
     robotposeX = nextPosition.x;
     robotposeY = nextPosition.y;
     action_ptr[0] = robotposeX;
@@ -442,15 +576,18 @@ void Planner::ComputeAction(
 
     const auto totalEnd = Clock::now();
     const auto resetUs = std::chrono::duration_cast<std::chrono::microseconds>(resetEnd - resetStart).count();
-    const auto searchUs = std::chrono::duration_cast<std::chrono::microseconds>(searchEnd - searchStart).count();
-    const auto backtrackUs = std::chrono::duration_cast<std::chrono::microseconds>(backtrackEnd - backtrackStart).count();
+    const auto bfsUs = std::chrono::duration_cast<std::chrono::microseconds>(bfsEnd - bfsStart).count();
+    const auto spaceTimeUs = std::chrono::duration_cast<std::chrono::microseconds>(spaceTimeEnd - spaceTimeStart).count();
     const auto totalUs = std::chrono::duration_cast<std::chrono::microseconds>(totalEnd - totalStart).count();
     PLANNER_PROFILE("time=" << curr_time
                     << " reset_us=" << resetUs
-                    << " search_us=" << searchUs
+                    << " bfs_us=" << bfsUs
+                    << " space_time_us=" << spaceTimeUs
                     << " backtrack_us=" << backtrackUs
                     << " total_us=" << totalUs
-                    << " expanded=" << expandedNodes);
+                    << " bfs_expanded=" << bfsExpandedNodes
+                    << " space_time_expanded=" << spaceTimeExpandedNodes
+                    << " space_time_complete=" << spaceTimeComplete);
     
     return;
 }

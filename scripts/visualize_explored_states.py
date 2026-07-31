@@ -31,6 +31,12 @@ def parse_arguments():
         default=50000,
         help="Maximum points shown in the animation.",
     )
+    parser.add_argument(
+        "--phase",
+        choices=("all", "bfs", "space-time"),
+        default="all",
+        help="Choose which search phase to display.",
+    )
     return parser.parse_args()
 
 
@@ -191,8 +197,16 @@ def main():
         costmap,
     ) = parse_mapfile(arguments.map_file)
     capture = load_capture(capture_path)
+    if arguments.phase != "all":
+        if "search_phase" not in capture.dtype.names:
+            raise ValueError("This capture does not contain search phase data.")
+        phase_value = 0 if arguments.phase == "bfs" else 1
+        capture = capture[capture["search_phase"] == phase_value]
+        if capture.size == 0:
+            raise ValueError(f"No {arguments.phase} expansions were captured.")
 
     print(f"Reading exploration capture from: {capture_path}")
+    print(f"Search phase: {arguments.phase}")
     print(f"Expanded states: {len(capture):,}")
     print(f"Unique map cells: {len(set(zip(capture['x'], capture['y']))):,}")
     print(f"State-time range: {capture['time'].min()} to {capture['time'].max()}")

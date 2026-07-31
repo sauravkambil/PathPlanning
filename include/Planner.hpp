@@ -41,6 +41,14 @@ private:
         }
     };
 
+    struct PathResult {
+        std::vector<Coord> cachedPath{};
+        int pathTime{};
+        int pathCost{};
+        int cachedPathStartTime{};
+        int interceptTime{-1};
+    };
+
     struct State {
         Coord position;
         int time{};
@@ -49,8 +57,11 @@ private:
     };
     std::vector<State> m_allStates;
     int m_bestGoalStateIndex{};
+    int m_interceptTimeBound{std::numeric_limits<int>::max()};
+    int m_incumbentPathCost{std::numeric_limits<int>::max()};
 
     struct ExplorationRecord {
+        int searchPhase{};
         int stateIndex{};
         int x{};
         int y{};
@@ -110,6 +121,9 @@ private:
 
     std::vector<Node> m_nodesVector{};
 
+    bool m_hasCachedPath{false};
+    PathResult m_bestPath;
+
     void exploreOpenStates();
 
     //helpers
@@ -117,7 +131,8 @@ private:
     float distanceTo(const Coord& a, const Coord&b);
     Node& createNode(const Coord& position, const Node& goal);
     Node& createNode(const Coord& position, const Coord& goal);
-    bool mapBoundsCheck(const Coord& position);
+    Node& createArrivalNode(const Coord& position);
+    bool mapBoundsCheck(const Coord& position) const;
     bool nodeCostCheck(const Coord& position);
     Node& getNodeFromCoord(const Coord& position);
     Coord returnBestNextStep();
@@ -127,6 +142,10 @@ private:
     int heuristicHelper(const Coord& candidate, const int candidateTime);
     Coord computeFallbackAction(const Coord& currentNode, const int currentTime);
     std::uint64_t getMapIndexFromState(State state);
+    std::size_t computeEarliestArrival(const Coord& start, int currTime);
+    bool findEarliestIntercept(int currTime, Coord& interceptPosition, int& interceptTime) const;
+    PathResult returnEarliestInterceptPath(const Coord& start, const Coord& goal, int currTime, int interceptTime);
+    PathResult returnBestSpaceTimePath(int currTime);
 
 };
 #endif // PLANNER_HPP
